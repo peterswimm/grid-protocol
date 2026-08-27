@@ -162,7 +162,8 @@ export function luaString(value: string): string {
 export function joinScripts(...scripts: (string | undefined)[]): string {
   return scripts
     .filter((e): e is string => !!e && e.trim().length > 0)
-    .join(" ");
+    .map((e) => e.trim())
+    .join("\n");
 }
 
 /**
@@ -203,6 +204,84 @@ export const BridgeLua = {
   /** Run the agent's feedback hook — LEDs, element names, whatever the user put there. */
   applyFeedback(): string {
     return `ctx_feedback()`;
+  },
+};
+
+/**
+ * Path of an on-module action file, in the layout the firmware's own `init.lua`
+ * scans at boot: `<page>/<element>/<event>.cfg`, each component lowercase hex,
+ * zero padded to two digits.
+ */
+export function actionFilePath(
+  page: number,
+  element: number,
+  event: number,
+): string {
+  const hex = (value: number) =>
+    Math.trunc(value).toString(16).padStart(2, "0").toLowerCase();
+  return `${hex(page)}/${hex(element)}/${hex(event)}.cfg`;
+}
+
+/**
+ * Overrides for the firmware's automatic MIDI mapping.
+ *
+ * `midi_auto_ch`, `midi_auto_cmd` and `midi_auto_p1` are plain Lua globals
+ * defined in the firmware's `common/src/lua/simplemidi.lua` and documented as
+ * user overridable. Redefining them re-maps every element on a module at once,
+ * with no flash write and no configuration upload — which is what makes a
+ * context switch cheap enough to hang off window focus.
+ *
+ * Each builder can reproduce the firmware default verbatim, so a context that
+ * pins nothing still restores stock behaviour instead of inheriting whatever the
+ * previous context installed. That keeps switches absolute rather than
+ * differential.
+ *
+ * These emit the firmware's short names (`gmy`, `gpc`, `gmx`, `self:ind()`)
+ * because that is what `simplemidi.lua` itself uses; the compressor leaves them
+ * alone and `GridScript.expandScript` still humanises them.
+ */
+export const MidiAutoLua = {
+  /** Firmware default: `(gmy() * 4 + gpc()) % 16` — module row and active page. */
+  channel(channel?: number | null): string {
+    const body =
+      channel === undefined || channel === null
+        ? "(gmy()*4+gpc())%16"
+        : `${Math.trunc(channel)}%16`;
+    return `midi_auto_ch=function(self) return ${body} end`;
+  },
+
+  /** Firmware default: 144 (note on) for button events, 176 (control change) otherwise. */
+  command(command?: number | null): string {
+    const body =
+      command === undefined || command === null
+        ? `if event_function_name()=="bc" then return 144 else return 176 end`
+        : `return ${Math.trunc(command)}`;
+    return `midi_auto_cmd=function(self) ${body} end`;
+  },
+
+  /**
+   * Firmware default: `(32 + gmx() * 16 + self:ind()) % 128` — module column and
+   * element index. `perElement` pins individual elements; anything not pinned
+   * falls back to `base + index` when a base is given, else to the default.
+   */
+  parameter1(
+    base?: number | null,
+    perElement?: Record<number | string, number>,
+  ): string {
+    const entries = Object.entries(perElement ?? {})
+      .map(
+        ([element, value]) =>
+          `[${Math.trunc(Number(element))}]=${Math.trunc(value)}`,
+      )
+      .join(",");
+    const fallback =
+      base === undefined || base === null
+        ? "(32+gmx()*16+self:ind())%128"
+        : `(${Math.trunc(base)}+self:ind())%128`;
+    if (entries.length === 0) {
+      return `midi_auto_p1=function(self) return ${fallback} end`;
+    }
+    return `local _ctx_p1={${entries}}\nmidi_auto_p1=function(self) return _ctx_p1[self:ind()] or ${fallback} end`;
   },
 };
 

@@ -20,6 +20,8 @@ export {
   BridgeLua,
   BridgeReportTag,
   DEVICE_AGENT_LUA,
+  MidiAutoLua,
+  actionFilePath,
   encodeBridgeReport,
   joinScripts,
   luaString,

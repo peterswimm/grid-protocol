@@ -8,6 +8,8 @@ import {
   BridgeLua,
   BridgeReportTag,
   DEVICE_AGENT_LUA,
+  MidiAutoLua,
+  actionFilePath,
   encodeBridgeReport,
   joinScripts,
   luaString,
@@ -17,6 +19,14 @@ import {
 const botPath = path.resolve(__dirname, "../grid_protocol_bot.json");
 const bot: Record<string, string> = JSON.parse(
   fs.readFileSync(botPath, "utf8"),
+);
+
+const shortFunctionNames = new Set(
+  Object.entries(bot)
+    .filter(
+      ([key]) => key.startsWith("GRID_LUA_FNC_") && key.endsWith("_short"),
+    )
+    .map(([, value]) => value),
 );
 
 const humanFunctionNames = new Set(
@@ -185,7 +195,7 @@ describe("joinScripts", () => {
         "",
         BridgeLua.applyFeedback(),
       ),
-    ).toBe("page_load(1) ctx_feedback()");
+    ).toBe("page_load(1)\nctx_feedback()");
   });
 });
 
@@ -215,5 +225,77 @@ describe("DEVICE_AGENT_LUA", () => {
 describe("BROADCAST", () => {
   it("matches the address the Editor uses for chain-wide instructions", () => {
     expect(BROADCAST).toEqual({ dx: -127, dy: -127 });
+  });
+});
+
+describe("actionFilePath", () => {
+  it("matches the layout the firmware's init.lua scans at boot", () => {
+    // init.lua builds "%02x/%02x" directories and reads "%x%x.cfg" files.
+    expect(actionFilePath(0, 3, 0)).toBe("00/03/00.cfg");
+    expect(actionFilePath(1, 16, 10)).toBe("01/10/0a.cfg");
+    expect(actionFilePath(3, 255, 255)).toBe("03/ff/ff.cfg");
+  });
+
+  it("truncates rather than emitting a fractional path", () => {
+    expect(actionFilePath(1.9, 3.2, 0)).toBe("01/03/00.cfg");
+  });
+});
+
+describe("MidiAutoLua", () => {
+  it("reproduces the firmware defaults when nothing is pinned", () => {
+    // Verbatim from grid-fw common/src/lua/simplemidi.lua.
+    expect(MidiAutoLua.channel()).toBe(
+      "midi_auto_ch=function(self) return (gmy()*4+gpc())%16 end",
+    );
+    expect(MidiAutoLua.parameter1()).toBe(
+      "midi_auto_p1=function(self) return (32+gmx()*16+self:ind())%128 end",
+    );
+    expect(MidiAutoLua.command()).toContain('event_function_name()=="bc"');
+  });
+
+  it("pins values when a context asks", () => {
+    expect(MidiAutoLua.channel(5)).toBe(
+      "midi_auto_ch=function(self) return 5%16 end",
+    );
+    expect(MidiAutoLua.command(176)).toBe(
+      "midi_auto_cmd=function(self) return 176 end",
+    );
+    expect(MidiAutoLua.parameter1(64)).toBe(
+      "midi_auto_p1=function(self) return (64+self:ind())%128 end",
+    );
+  });
+
+  it("builds a lookup table for pinned elements, with a fallback", () => {
+    const script = MidiAutoLua.parameter1(64, { 3: 80, 4: 81 });
+    expect(script).toContain("local _ctx_p1={[3]=80,[4]=81}");
+    expect(script).toContain("_ctx_p1[self:ind()] or (64+self:ind())%128");
+  });
+
+  it("only calls firmware functions that exist in bot.json", () => {
+    const scripts = [
+      MidiAutoLua.channel(),
+      MidiAutoLua.command(),
+      MidiAutoLua.parameter1(),
+    ].join(" ");
+
+    for (const called of ["gmy", "gpc", "gmx", "ind"]) {
+      expect(shortFunctionNames, `${called} missing from bot.json`).toContain(
+        called,
+      );
+      expect(scripts).toContain(`${called}(`);
+    }
+  });
+
+  it("overrides the same globals the firmware declares user overridable", () => {
+    for (const global of ["midi_auto_ch", "midi_auto_cmd", "midi_auto_p1"]) {
+      expect(humanFunctionNames, `${global} missing from bot.json`).toContain(
+        global,
+      );
+    }
+  });
+
+  it("truncates fractional values rather than emitting invalid Lua", () => {
+    expect(MidiAutoLua.channel(5.7)).toContain("return 5%16");
+    expect(MidiAutoLua.parameter1(64.9, { 3.2: 80.6 })).toContain("[3]=80");
   });
 });

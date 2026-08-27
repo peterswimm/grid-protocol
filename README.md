@@ -69,6 +69,18 @@ const script = joinScripts(
 );
 ```
 
+`MidiAutoLua` overrides the firmware's automatic MIDI mapping — `midi_auto_ch`,
+`midi_auto_cmd` and `midi_auto_p1`, the Lua globals `common/src/lua/simplemidi.lua`
+declares user overridable. Redefining them re-maps every element on a module at
+once, with no flash write and no configuration upload, which is what makes a
+context switch cheap enough to hang off window focus. Each builder can reproduce
+the firmware default verbatim, so a context that pins nothing restores stock
+behaviour rather than inheriting the previous context's mapping.
+
+`actionFilePath` builds the on-module path the firmware's own `init.lua` scans at
+boot (`<page>/<element>/<event>.cfg`, lowercase hex), for use with
+`BridgeLua.actionSet`.
+
 Store `DEVICE_AGENT_LUA` once as the SYSTEM element's setup action on each module
 the bridge should drive. It holds the module's copy of the current context and
 exposes `ctx_set`, `ctx_hello`, `ctx_request` and an empty `ctx_feedback` hook.
